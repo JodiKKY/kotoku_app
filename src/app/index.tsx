@@ -1,9 +1,13 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useRouter } from "expo-router";
-import { useState, type ComponentProps } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react";
 import {
   Alert,
+  Animated,
+  Easing,
   LayoutAnimation,
+  Modal,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -14,44 +18,19 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { KotokuMark } from "@/components/auth-ui";
 import { CARD_RATIO, PassCard, type Pass, type PassType } from "@/components/pass-card";
-import { colors, layout } from "@/constants/kotoku-theme";
-import { useAuth } from "@/app/lib/auth";
+import { getTemplate } from "@/constants/card-templates";
+import { colors as baseColors, layout } from "@/constants/kotoku-theme";
+import { useAuth } from "@/lib/auth";
+import { deleteCard, watchCards } from "@/lib/cards";
+import { useTheme } from "@/lib/theme";
 
 type IconName = ComponentProps<typeof MaterialCommunityIcons>["name"];
+type Palette = { [K in keyof typeof baseColors]: string };
+type WalletPass = Pass & { template?: string; fields?: Record<string, string> };
+type Filter = "all" | PassType;
 
-const passes: Pass[] = [
-  {
-    id: "everyday",
-    label: "Everyday card",
-    number: "•••• 4582",
-    type: "bank",
-    background: colors.forest,
-    foreground: colors.cream,
-  },
-  {
-    id: "rewards",
-    label: "Your little perks",
-    number: "Rewards & loyalty",
-    type: "reward",
-    background: colors.gold,
-    foreground: colors.forest,
-  },
-  {
-    id: "student",
-    label: "Student ID",
-    number: "ID · 004 821",
-    type: "id",
-    background: colors.paper,
-    foreground: colors.forest,
-  },
-];
-
-const quickActions: { icon: IconName; label: string }[] = [
-  { icon: "credit-card-outline", label: "Cards" },
-  { icon: "card-account-details-outline", label: "IDs" },
-  { icon: "fingerprint", label: "Details" },
-  { icon: "dots-horizontal", label: "More" },
-];
+// How much each card behind the front one shrinks. Set to 0 for a flat stack.
+const STACK_SCALE_STEP = 0.035;
 
 const listIcon: Record<PassType, IconName> = {
   bank: "credit-card",
@@ -59,37 +38,276 @@ const listIcon: Record<PassType, IconName> = {
   reward: "star",
 };
 
-const listTint: Record<PassType, string> = {
-  bank: colors.sage,
-  id: colors.goldLight,
-  reward: colors.mist,
+const typeName: Record<PassType, string> = {
+  bank: "Bank card",
+  id: "ID card",
+  reward: "Rewards & loyalty",
 };
+
+// Heading above the list, and the name of each view
+const sectionName: Record<Filter, string> = {
+  all: "Recently used",
+  bank: "Bank cards",
+  id: "IDs",
+  reward: "Perks & coupons",
+};
+
+// Colours that follow the light / dark theme
+const makeLook = (c: Palette): Record<PassType, { background: string; foreground: string }> => ({
+  bank: { background: c.forest, foreground: c.cream },
+  reward: { background: c.gold, foreground: c.forest },
+  id: { background: c.paper, foreground: c.forest },
+});
+
+const makeTint = (c: Palette): Record<PassType, string> => ({
+  bank: c.sage,
+  id: c.goldLight,
+  reward: c.mist,
+});
+
+// The back of a card: all of its details
+function CardBack({
+  pass,
+  width,
+  height,
+  onPress,
+  styles,
+}: {
+  pass: WalletPass;
+  width: number;
+  height: number;
+  onPress: () => void;
+  styles: ReturnType<typeof makeStyles>;
+}) {
+  const template = getTemplate(pass.template);
+  const rows: [string, string][] = template
+    ? [
+        ["Name", pass.label],
+        ...template.fields
+          .filter((f) => pass.fields?.[f.key])
+          .map((f): [string, string] => [f.label, pass.fields![f.key]]),
+      ]
+    : [
+        ["Name", pass.label],
+        ["Type", typeName[pass.type]],
+        ["Details", pass.number],
+      ];
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={`${pass.label} details. Tap to flip back`}
+      onPress={onPress}
+      style={[styles.back, { width, height, backgroundColor: pass.background }]}
+    >
+      {/* Large, faint icon in the corner gives the back some depth */}
+      <MaterialCommunityIcons
+        name={listIcon[pass.type]}
+        size={170}
+        color={pass.foreground}
+        style={styles.watermark}
+      />
+
+      <View>
+        <View style={styles.backHeader}>
+          <MaterialCommunityIcons name={listIcon[pass.type]} size={18} color={pass.foreground} />
+          <Text style={[styles.backHeading, { color: pass.foreground }]}>Card details</Text>
+        </View>
+        <View style={[styles.backDivider, { backgroundColor: pass.foreground }]} />
+      </View>
+
+      <View style={styles.backRows}>
+        {rows.map(([key, value]) => (
+          <View key={key} style={styles.backRow}>
+            <Text style={[styles.backKey, { color: pass.foreground }]}>{key}</Text>
+            <Text style={[styles.backValue, { color: pass.foreground }]} numberOfLines={1}>
+              {value}
+            </Text>
+          </View>
+        ))}
+      </View>
+
+      <Text style={[styles.backHint, { color: pass.foreground }]}>Tap to flip back</Text>
+    </Pressable>
+  );
+}
 
 export default function HomeScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
+  const { colors } = useTheme();
+  const styles = useMemo(() => makeStyles(colors), [colors]);
+  const look = useMemo(() => makeLook(colors), [colors]);
+  const listTint = useMemo(() => makeTint(colors), [colors]);
+
   const { user, signOut } = useAuth();
+  const uid = user?.uid;
   const firstName = user?.name.trim().split(" ")[0] ?? "there";
   const initial = (user?.name.trim().charAt(0) || "?").toUpperCase();
   const cardWidth = width - layout.screenPadding * 2;
   const cardHeight = cardWidth / CARD_RATIO;
 
-  // The card at the front of the stack, like the iOS Wallet.
-  const [activeId, setActiveId] = useState("student");
+  // Cards from Firestore (newest first)
+  const [cards, setCards] = useState<any[]>([]);
+  const [loaded, setLoaded] = useState(false);
 
-  const ordered = [
-    ...passes.filter((p) => p.id !== activeId),
-    ...passes.filter((p) => p.id === activeId),
-  ];
-  const stackHeight = layout.stackOffset * (ordered.length - 1) + cardHeight;
+  useEffect(() => {
+    if (!uid) {
+      setCards([]);
+      setLoaded(true);
+      return;
+    }
+
+    setLoaded(false);
+
+    return watchCards(uid, (next) => {
+      setCards(next);
+      setLoaded(true);
+    });
+  }, [uid]);
+
+  // The one entrance moment: the wallet rises into place the first time it loads
+  const enter = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    if (!loaded) return;
+    Animated.timing(enter, {
+      toValue: 1,
+      duration: 560,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [loaded, enter]);
+
+  // Colours are applied here, so the cards change when the theme changes
+  const passes: WalletPass[] = useMemo(
+    () =>
+      cards.map((c) => ({
+        id: c.id,
+        label: c.label,
+        number: c.number,
+        type: c.type,
+        template: c.template,
+        fields: c.fields,
+        ...(look[c.type as PassType] ?? look.bank),
+      })),
+    [cards, look],
+  );
+
+  // Which kind of card the wallet is showing, and the "More" sheet
+  const [filter, setFilter] = useState<Filter>("all");
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  const visible = useMemo(
+    () => (filter === "all" ? passes : passes.filter((p) => p.type === filter)),
+    [passes, filter],
+  );
+
+  // Order the user has shuffled the cards into (last = on top)
+  const [order, setOrder] = useState<string[]>([]);
+  const [lockedId, setLockedId] = useState<string | null>(null);
+  const [flippedId, setFlippedId] = useState<string | null>(null);
+
+  // Keep the shuffle order in step with the visible cards:
+  // drop hidden or deleted cards, and put new ones on top.
+  const fullOrder = useMemo(() => {
+    const ids = visible.map((p) => p.id);
+    const kept = order.filter((id) => ids.includes(id));
+    const added = ids.filter((id) => !kept.includes(id)).reverse();
+    return [...kept, ...added];
+  }, [order, visible]);
+
+  const ordered = fullOrder
+    .map((id) => visible.find((p) => p.id === id))
+    .filter((p): p is WalletPass => !!p);
+
+  const frontId = fullOrder[fullOrder.length - 1];
+  const frontCard = ordered[ordered.length - 1];
+  const movingId = lockedId ?? frontId; // the card that follows the finger
+  const stackHeight = layout.stackOffset * Math.max(ordered.length - 1, 0) + cardHeight;
+
+  const dragX = useRef(new Animated.Value(0)).current;
+  const flip = useRef(new Animated.Value(0)).current; // 0 = front, 1 = back
+  const busy = useRef(false);
+  const swipeRef = useRef<(dir: 1 | -1) => void>(() => {});
+
+  const rotate = dragX.interpolate({
+    inputRange: [-cardWidth, 0, cardWidth],
+    outputRange: ["-8deg", "0deg", "8deg"],
+    extrapolate: "clamp",
+  });
+
+  const frontRotate = flip.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["0deg", "180deg"],
+  });
+  const backRotate = flip.interpolate({
+    inputRange: [0, 1],
+    outputRange: ["180deg", "360deg"],
+  });
+
+  // Fly the front card out sideways, then tuck it behind the stack.
+  swipeRef.current = (dir) => {
+    if (busy.current || fullOrder.length < 2) return;
+    busy.current = true;
+    const leavingId = frontId;
+    const nextOrder = [fullOrder[fullOrder.length - 1], ...fullOrder.slice(0, -1)];
+    const wasFlipped = flippedId !== null;
+
+    Animated.parallel([
+      Animated.timing(dragX, {
+        toValue: dir * cardWidth * 0.75,
+        duration: 160,
+        useNativeDriver: false,
+      }),
+      // If the card was turned over, turn it face-up as it leaves
+      ...(wasFlipped
+        ? [Animated.timing(flip, { toValue: 0, duration: 160, useNativeDriver: true })]
+        : []),
+    ]).start(() => {
+      LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+      setFlippedId(null);
+      setLockedId(leavingId); // keeps the offset on this card as it moves back
+      setOrder(nextOrder);
+
+      Animated.spring(dragX, {
+        toValue: 0,
+        friction: 8,
+        useNativeDriver: false,
+      }).start(() => {
+        setLockedId(null);
+        busy.current = false;
+      });
+    });
+  };
+
+  const pan = useRef(
+    PanResponder.create({
+      // Only take over clearly horizontal drags, so vertical scrolling still works
+      onMoveShouldSetPanResponder: (_, g) =>
+        !busy.current && Math.abs(g.dx) > 8 && Math.abs(g.dx) > Math.abs(g.dy) * 1.5,
+      onPanResponderTerminationRequest: () => false,
+      onPanResponderMove: Animated.event([null, { dx: dragX }], {
+        useNativeDriver: false,
+      }),
+      onPanResponderRelease: (_, g) => {
+        if (Math.abs(g.dx) > 90 || Math.abs(g.vx) > 0.6) {
+          const direction = Math.abs(g.dx) > 10
+            ? (g.dx > 0 ? 1 : -1)
+            : (g.vx > 0 ? 1 : -1);
+          swipeRef.current(direction);
+        } else {
+          Animated.spring(dragX, { toValue: 0, friction: 7, useNativeDriver: false }).start();
+        }
+      },
+      onPanResponderTerminate: () => {
+        Animated.spring(dragX, { toValue: 0, friction: 7, useNativeDriver: false }).start();
+      },
+    }),
+  ).current;
 
   function openProfile() {
-    // TODO: replace with a real profile screen
-    Alert.alert(user?.name ?? "Your profile", user?.email, [
-      { text: "Cancel", style: "cancel" },
-      { text: "Log out", style: "destructive", onPress: signOut },
-    ]);
+    router.push("/profile");
   }
 
   function addCard() {
@@ -97,10 +315,182 @@ export default function HomeScreen() {
   }
 
   function bringToFront(id: string) {
-    if (id === activeId) return;
+    if (id === frontId || busy.current) return;
+    if (flippedId) {
+      flip.setValue(0);
+      setFlippedId(null);
+    }
     LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
-    setActiveId(id);
+    setOrder([...fullOrder.filter((x) => x !== id), id]);
   }
+
+  // Turn the front card over, or back again
+  function flipCard(id: string) {
+    if (busy.current) return;
+    if (flippedId === id) {
+      Animated.timing(flip, {
+        toValue: 0,
+        duration: 320,
+        useNativeDriver: true,
+      }).start(() => setFlippedId(null));
+    } else {
+      flip.setValue(0);
+      setFlippedId(id);
+      Animated.timing(flip, {
+        toValue: 1,
+        duration: 320,
+        useNativeDriver: true,
+      }).start();
+    }
+  }
+
+  // Front card: flip it. Any other card in the stack: bring it forward.
+  function onCardPress(id: string) {
+    if (id === frontId) flipCard(id);
+    else bringToFront(id);
+  }
+
+  // ---- Quick actions ----
+
+  // Switch which kind of card the wallet shows
+  function applyFilter(next: Filter) {
+    if (busy.current) return;
+    if (flippedId) {
+      flip.setValue(0);
+      setFlippedId(null);
+    }
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setFilter(next);
+  }
+
+  // Tapping the active button again goes back to showing everything
+  function toggleFilter(type: PassType) {
+    applyFilter(filter === type ? "all" : type);
+  }
+
+  // Turn the front card over to show everything on it
+  function showDetails() {
+    if (!frontId) {
+      Alert.alert(
+        passes.length === 0 ? "No cards yet" : "Nothing to show here",
+        passes.length === 0
+          ? "Add a card and all of its details will show here."
+          : "There are no cards in this view. Tap the highlighted button to see all cards.",
+      );
+      return;
+    }
+    flipCard(frontId);
+  }
+
+  // Delete the front card (after asking first)
+  function confirmDelete() {
+    const target = frontCard;
+    if (!target || !uid) return;
+    setMenuOpen(false);
+    // Wait for the sheet to close, or the alert may not appear on iOS
+    setTimeout(() => {
+      Alert.alert(`Delete “${target.label}”?`, "This removes it from your wallet.", [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Delete",
+          style: "destructive",
+          onPress: async () => {
+            try {
+              if (flippedId) {
+                flip.setValue(0);
+                setFlippedId(null);
+              }
+              await deleteCard(uid, target.id);
+            } catch (e) {
+              console.warn("Could not delete card", e);
+              Alert.alert("Couldn't delete", "Please check your connection and try again.");
+            }
+          },
+        },
+      ]);
+    }, 350);
+  }
+
+  const quickActions: {
+    icon: IconName;
+    label: string;
+    active?: boolean;
+    onPress: () => void;
+  }[] = [
+    {
+      icon: "credit-card-outline",
+      label: "Cards",
+      active: filter === "bank",
+      onPress: () => toggleFilter("bank"),
+    },
+    {
+      icon: "card-account-details-outline",
+      label: "IDs",
+      active: filter === "id",
+      onPress: () => toggleFilter("id"),
+    },
+    {
+      icon: "ticket-percent-outline",
+      label: "Perks",
+      active: filter === "reward",
+      onPress: () => toggleFilter("reward"),
+    },
+    { icon: "dots-horizontal", label: "More", onPress: () => setMenuOpen(true) },
+  ];
+
+  const menuItems: {
+    icon: IconName;
+    label: string;
+    destructive?: boolean;
+    onPress: () => void;
+  }[] = [
+    ...(filter !== "all"
+      ? [
+          {
+            icon: "view-grid-outline" as IconName,
+            label: "Show all cards",
+            onPress: () => {
+              setMenuOpen(false);
+              applyFilter("all");
+            },
+          },
+        ]
+      : []),
+    ...(frontCard
+      ? [
+          {
+            icon: "card-text-outline" as IconName,
+            label: "Flip card to see details",
+            onPress: () => {
+              setMenuOpen(false);
+              showDetails();
+            },
+          },
+          {
+            icon: "trash-can-outline" as IconName,
+            label: `Delete “${frontCard.label}”`,
+            destructive: true,
+            onPress: confirmDelete,
+          },
+        ]
+      : []),
+    {
+      icon: "account-circle-outline",
+      label: "Profile and settings",
+      onPress: () => {
+        setMenuOpen(false);
+        openProfile();
+      },
+    },
+    {
+      icon: "logout",
+      label: "Log out",
+      onPress: () => {
+        setMenuOpen(false);
+        signOut();
+      },
+    },
+  ];
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
@@ -129,256 +519,654 @@ export default function HomeScreen() {
         {/* Greeting */}
         <View style={styles.header}>
           <Text style={styles.hello}>A little hello, {firstName}</Text>
-          <Text style={styles.title}>Wallet</Text>
+          <Text style={styles.title}>{filter === "all" ? "Wallet" : sectionName[filter]}</Text>
         </View>
 
-        {/* Card stack */}
-        <View style={[styles.stack, { height: stackHeight }]}>
-          {ordered.map((pass, index) => (
-            <PassCard
-              key={pass.id}
-              pass={pass}
-              width={cardWidth}
-              onPress={() => bringToFront(pass.id)}
-              style={{
-                position: "absolute",
-                top: index * layout.stackOffset,
-                zIndex: index,
-              }}
-            />
-          ))}
-        </View>
+        {/* Card stack: swipe the front card to shuffle, tap it to flip */}
+        <Animated.View
+          style={{
+            opacity: enter,
+            transform: [
+              {
+                translateY: enter.interpolate({
+                  inputRange: [0, 1],
+                  outputRange: [28, 0],
+                }),
+              },
+            ],
+          }}
+        >
+          {!loaded ? (
+            <View style={{ height: cardHeight }} />
+          ) : passes.length === 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add your first card"
+              onPress={addCard}
+              style={({ pressed }) => [
+                styles.empty,
+                { height: cardHeight },
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.emptyIcon}>
+                <MaterialCommunityIcons name="plus" size={26} color={colors.cream} />
+              </View>
+              <Text style={styles.emptyTitle}>Add your first card</Text>
+              <Text style={styles.emptySub}>Bank cards, IDs and perks, all in one place.</Text>
+            </Pressable>
+          ) : visible.length === 0 ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Add a card"
+              onPress={addCard}
+              style={({ pressed }) => [
+                styles.empty,
+                { height: cardHeight },
+                pressed && styles.pressed,
+              ]}
+            >
+              <View style={styles.emptyIcon}>
+                <MaterialCommunityIcons
+                  name={listIcon[filter as PassType]}
+                  size={24}
+                  color={colors.cream}
+                />
+              </View>
+              <Text style={styles.emptyTitle}>
+                No {sectionName[filter].toLowerCase()} yet
+              </Text>
+              <Text style={styles.emptySub}>Tap here to add one.</Text>
+            </Pressable>
+          ) : (
+            <View style={[styles.stack, { height: stackHeight }]}>
+              {ordered.map((pass, index) => {
+                const isFront = index === ordered.length - 1;
+                const isFlipped = pass.id === flippedId;
+                const isMoving = pass.id === movingId;
 
-        {/* Quick actions */}
-        <View style={styles.actions}>
-          {quickActions.map(({ icon, label }) => (
+                // Cards further back sit a little smaller, like a real stack
+                const depth = Math.min(ordered.length - 1 - index, 3);
+                const depthScale = 1 - depth * STACK_SCALE_STEP;
+                // Keep the top edge where it was, so the peek between cards stays even
+                const depthShift = -(cardHeight * (1 - depthScale)) / 2;
+
+                return (
+                  <Animated.View
+                    key={pass.id}
+                    {...(isFront ? pan.panHandlers : {})}
+                    style={[
+                      { position: "absolute", top: index * layout.stackOffset, zIndex: index },
+                      isMoving
+                        ? {
+                            transform: [
+                              { translateX: dragX },
+                              { rotate },
+                              { translateY: depthShift },
+                              { scale: depthScale },
+                            ],
+                          }
+                        : {
+                            transform: [{ translateY: depthShift }, { scale: depthScale }],
+                          },
+                    ]}
+                  >
+                    <View style={{ width: cardWidth, height: cardHeight }}>
+                      {/* Front face */}
+                      <Animated.View
+                        pointerEvents={isFlipped ? "none" : "auto"}
+                        style={[
+                          styles.face,
+                          {
+                            transform: [
+                              { perspective: 1200 },
+                              { rotateY: isFlipped ? frontRotate : "0deg" },
+                            ],
+                          },
+                        ]}
+                      >
+                        <PassCard
+                          pass={pass}
+                          width={cardWidth}
+                          onPress={() => onCardPress(pass.id)}
+                        />
+                      </Animated.View>
+
+                      {/* Back face: full details */}
+                      <Animated.View
+                        pointerEvents={isFlipped ? "auto" : "none"}
+                        style={[
+                          styles.face,
+                          {
+                            transform: [
+                              { perspective: 1200 },
+                              { rotateY: isFlipped ? backRotate : "180deg" },
+                            ],
+                          },
+                        ]}
+                      >
+                        <CardBack
+                          pass={pass}
+                          width={cardWidth}
+                          height={cardHeight}
+                          onPress={() => onCardPress(pass.id)}
+                          styles={styles}
+                        />
+                      </Animated.View>
+                    </View>
+                  </Animated.View>
+                );
+              })}
+            </View>
+          )}
+        </Animated.View>
+
+        {/* Quick actions: one slim bar, the active filter is filled */}
+        <View style={styles.dock}>
+          {quickActions.map(({ icon, label, active, onPress }) => (
             <Pressable
               key={label}
               accessibilityRole="button"
               accessibilityLabel={label}
-              style={({ pressed }) => [styles.action, pressed && styles.pressed]}
-            >
-              <View style={styles.actionIcon}>
-                <MaterialCommunityIcons name={icon} size={24} color={colors.forest} />
-              </View>
-              <Text style={styles.actionLabel}>{label}</Text>
-            </Pressable>
-          ))}
-        </View>
-
-        {/* Recently used */}
-        <Text style={styles.sectionTitle}>Recently used</Text>
-        <View style={styles.list}>
-          {passes.map((pass, index) => (
-            <Pressable
-              key={pass.id}
-              accessibilityRole="button"
-              accessibilityLabel={`${pass.label}, ${pass.number}`}
-              onPress={() => bringToFront(pass.id)}
+              accessibilityState={{ selected: !!active }}
+              onPress={onPress}
               style={({ pressed }) => [
-                styles.row,
-                index < passes.length - 1 && styles.rowDivider,
-                pressed && styles.pressed,
+                styles.dockItem,
+                active && styles.dockItemActive,
+                pressed && !active && styles.pressed,
               ]}
             >
-              <View style={[styles.rowIcon, { backgroundColor: listTint[pass.type] }]}>
-                <MaterialCommunityIcons name={listIcon[pass.type]} size={20} color={colors.forest} />
-              </View>
-              <View style={styles.rowText}>
-                <Text style={styles.rowTitle}>{pass.label}</Text>
-                <Text style={styles.rowSub}>{pass.number}</Text>
-              </View>
-              <MaterialCommunityIcons name="chevron-right" size={22} color={colors.inkSoft} />
+              <MaterialCommunityIcons
+                name={icon}
+                size={22}
+                color={active ? colors.cream : colors.forest}
+              />
+              <Text style={[styles.dockLabel, active && styles.dockLabelActive]}>{label}</Text>
             </Pressable>
           ))}
         </View>
 
-        {/* Reassurance banner */}
-        <View style={styles.banner}>
-          <Text style={styles.bannerText}>Everything in its place</Text>
-          <MaterialCommunityIcons name="shimmer" size={20} color={colors.forest} />
+        {/* List of the cards in this view */}
+        {visible.length > 0 && (
+          <>
+            <View style={styles.listHeader}>
+              <Text style={styles.sectionTitle}>{sectionName[filter]}</Text>
+              <Text style={styles.sectionCount}>
+                {visible.length} {visible.length === 1 ? "card" : "cards"}
+              </Text>
+            </View>
+            <View>
+              {visible.map((pass, index) => {
+                const isOnTop = pass.id === frontId;
+                return (
+                  <Pressable
+                    key={pass.id}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${pass.label}, ${pass.number}`}
+                    accessibilityState={{ selected: isOnTop }}
+                    onPress={() => bringToFront(pass.id)}
+                    style={({ pressed }) => [
+                      styles.row,
+                      index < visible.length - 1 && styles.rowDivider,
+                      pressed && styles.pressed,
+                    ]}
+                  >
+                    <View style={[styles.rowIcon, { backgroundColor: listTint[pass.type] }]}>
+                      <MaterialCommunityIcons
+                        name={listIcon[pass.type]}
+                        size={20}
+                        color={colors.forest}
+                      />
+                    </View>
+                    <View style={styles.rowText}>
+                      <Text style={styles.rowTitle}>{pass.label}</Text>
+                      <Text style={styles.rowSub}>{pass.number}</Text>
+                    </View>
+                    {/* A gold dot marks the card that is on top of the stack */}
+                    {isOnTop ? (
+                      <View style={styles.frontDot} />
+                    ) : (
+                      <MaterialCommunityIcons
+                        name="chevron-right"
+                        size={20}
+                        color={colors.inkSoft}
+                        style={{ opacity: 0.55 }}
+                      />
+                    )}
+                  </Pressable>
+                );
+              })}
+            </View>
+          </>
+        )}
+
+        {/* Quiet footer */}
+        <View style={styles.footer}>
+          <MaterialCommunityIcons name="shimmer" size={16} color={colors.gold} />
+          <Text style={styles.footerText}>Everything in its place</Text>
         </View>
       </ScrollView>
 
       {/* Add a new card */}
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Add a new card"
-        onPress={addCard}
-        style={({ pressed }) => [
-          styles.fab,
-          { bottom: insets.bottom + 20 },
-          pressed && styles.fabPressed,
-        ]}
+      <View pointerEvents="box-none" style={[styles.fabWrap, { bottom: insets.bottom + 20 }]}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Add a new card"
+          onPress={addCard}
+          style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
+        >
+          <MaterialCommunityIcons name="plus" size={22} color={colors.cream} />
+          <Text style={styles.fabText}>Add card</Text>
+        </Pressable>
+      </View>
+
+      {/* "More" sheet */}
+      <Modal
+        visible={menuOpen}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setMenuOpen(false)}
       >
-        <MaterialCommunityIcons name="plus" size={28} color={colors.cream} />
-      </Pressable>
+        <Pressable style={styles.backdrop} onPress={() => setMenuOpen(false)}>
+          <Pressable
+            onPress={() => {}} // taps inside the sheet shouldn't close it
+            style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}
+          >
+            <View style={styles.sheetHandle} />
+            {menuItems.map((item) => (
+              <Pressable
+                key={item.label}
+                accessibilityRole="button"
+                onPress={item.onPress}
+                style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
+              >
+                <View style={styles.sheetIcon}>
+                  <MaterialCommunityIcons
+                    name={item.icon}
+                    size={20}
+                    color={item.destructive ? colors.danger : colors.forest}
+                  />
+                </View>
+                <Text
+                  style={[styles.sheetLabel, item.destructive && { color: colors.danger }]}
+                  numberOfLines={1}
+                >
+                  {item.label}
+                </Text>
+              </Pressable>
+            ))}
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setMenuOpen(false)}
+              style={({ pressed }) => [styles.sheetCancel, pressed && styles.pressed]}
+            >
+              <Text style={styles.sheetCancelText}>Cancel</Text>
+            </Pressable>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </SafeAreaView>
   );
 }
 
-const styles = StyleSheet.create({
-  safe: {
-    flex: 1,
-    backgroundColor: colors.screen,
-  },
-  content: {
-    paddingHorizontal: layout.screenPadding,
-    paddingTop: 8,
-    paddingBottom: 120,
-  },
-  topBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  brand: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 10,
-  },
-  brandText: {
-    fontSize: 22,
-    fontWeight: "700",
-    letterSpacing: -0.5,
-    color: colors.forest,
-  },
-  avatar: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.sage,
-  },
-  avatarText: {
-    fontSize: 17,
-    fontWeight: "700",
-    color: colors.forest,
-  },
-  header: {
-    marginTop: 24,
-    marginBottom: 20,
-  },
-  hello: {
-    fontSize: 14,
-    color: colors.inkSoft,
-  },
-  title: {
-    marginTop: 2,
-    fontSize: 36,
-    fontWeight: "700",
-    letterSpacing: -0.8,
-    color: colors.forest,
-  },
-  pressed: {
-    opacity: 0.7,
-  },
-  fab: {
-    position: "absolute",
-    right: layout.screenPadding,
-    width: 60,
-    height: 60,
-    borderRadius: 30,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.forest,
-    shadowColor: "#173A2B",
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.3,
-    shadowRadius: 14,
-    elevation: 8,
-  },
-  fabPressed: {
-    opacity: 0.88,
-    transform: [{ scale: 0.97 }],
-  },
-  stack: {
-    width: "100%",
-  },
-  actions: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginTop: 28,
-  },
-  action: {
-    alignItems: "center",
-    gap: 8,
-    width: 72,
-  },
-  actionIcon: {
-    width: 56,
-    height: 56,
-    borderRadius: 18,
-    borderCurve: "continuous",
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: colors.mist,
-  },
-  actionLabel: {
-    fontSize: 12,
-    fontWeight: "500",
-    color: colors.inkSoft,
-  },
-  sectionTitle: {
-    marginTop: 32,
-    marginBottom: 10,
-    fontSize: 13,
-    fontWeight: "600",
-    letterSpacing: 0.3,
-    color: colors.inkSoft,
-  },
-  list: {
-    overflow: "hidden",
-    borderRadius: 20,
-    borderCurve: "continuous",
-    backgroundColor: colors.white,
-  },
-  row: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-    paddingHorizontal: 14,
-    paddingVertical: 12,
-  },
-  rowDivider: {
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.inkFaint,
-  },
-  rowIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 12,
-    borderCurve: "continuous",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  rowText: {
-    flex: 1,
-  },
-  rowTitle: {
-    fontSize: 15,
-    fontWeight: "600",
-    color: colors.ink,
-  },
-  rowSub: {
-    marginTop: 2,
-    fontSize: 13,
-    color: colors.inkSoft,
-  },
-  banner: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    marginTop: 20,
-    padding: 16,
-    borderRadius: 18,
-    borderCurve: "continuous",
-    backgroundColor: colors.mint,
-  },
-  bannerText: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: colors.forest,
-  },
-});
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
+    safe: {
+      flex: 1,
+      backgroundColor: colors.screen,
+    },
+    content: {
+      paddingHorizontal: layout.screenPadding,
+      paddingTop: 8,
+      paddingBottom: 150,
+    },
+    topBar: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "space-between",
+    },
+    brand: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 10,
+    },
+    brandText: {
+      fontSize: 22,
+      fontWeight: "700",
+      letterSpacing: -0.5,
+      color: colors.forest,
+    },
+    avatar: {
+      width: 42,
+      height: 42,
+      borderRadius: 21,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.sage,
+      borderWidth: 1.5,
+      borderColor: colors.gold,
+    },
+    avatarText: {
+      fontSize: 17,
+      fontWeight: "700",
+      color: colors.forest,
+    },
+    header: {
+      marginTop: 28,
+      marginBottom: 24,
+    },
+    hello: {
+      fontSize: 15,
+      color: colors.inkSoft,
+    },
+    title: {
+      marginTop: 2,
+      fontSize: 40,
+      fontWeight: "800",
+      letterSpacing: -1.2,
+      color: colors.forest,
+    },
+    pressed: {
+      opacity: 0.7,
+    },
+
+    // Add-card pill, centred above the bottom edge
+    fabWrap: {
+      position: "absolute",
+      left: 0,
+      right: 0,
+      alignItems: "center",
+    },
+    fab: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+      height: 56,
+      paddingLeft: 18,
+      paddingRight: 24,
+      borderRadius: 28,
+      backgroundColor: colors.forest,
+      shadowColor: "#173A2B",
+      shadowOffset: { width: 0, height: 10 },
+      shadowOpacity: 0.28,
+      shadowRadius: 18,
+      elevation: 8,
+    },
+    fabPressed: {
+      opacity: 0.9,
+      transform: [{ scale: 0.97 }],
+    },
+    fabText: {
+      fontSize: 16,
+      fontWeight: "700",
+      letterSpacing: -0.2,
+      color: colors.cream,
+    },
+
+    stack: {
+      width: "100%",
+    },
+    empty: {
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      borderRadius: 24,
+      borderCurve: "continuous",
+      borderWidth: 1.5,
+      borderStyle: "dashed",
+      borderColor: colors.sage,
+      backgroundColor: colors.white,
+    },
+    emptyIcon: {
+      width: 52,
+      height: 52,
+      marginBottom: 4,
+      borderRadius: 26,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.forest,
+    },
+    emptyTitle: {
+      fontSize: 18,
+      fontWeight: "700",
+      letterSpacing: -0.3,
+      color: colors.forest,
+    },
+    emptySub: {
+      fontSize: 13,
+      color: colors.inkSoft,
+    },
+    face: {
+      position: "absolute",
+      top: 0,
+      left: 0,
+      width: "100%",
+      height: "100%",
+      backfaceVisibility: "hidden",
+    },
+
+    // Back of the card
+    back: {
+      justifyContent: "space-between",
+      overflow: "hidden",
+      padding: 22,
+      borderRadius: 22, // same as PassCard
+      borderCurve: "continuous",
+      shadowColor: "#173A2B",
+      shadowOffset: { width: 0, height: 12 },
+      shadowOpacity: 0.2,
+      shadowRadius: 20,
+      elevation: 6,
+    },
+    watermark: {
+      position: "absolute",
+      right: -28,
+      bottom: -34,
+      opacity: 0.07,
+    },
+    backHeader: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 8,
+    },
+    backHeading: {
+      fontSize: 15,
+      fontWeight: "700",
+      letterSpacing: -0.1,
+    },
+    backDivider: {
+      height: StyleSheet.hairlineWidth,
+      marginTop: 12,
+      opacity: 0.25,
+    },
+    backRows: {
+      flexDirection: "row",
+      flexWrap: "wrap",
+      rowGap: 12,
+    },
+    backRow: {
+      width: "50%",
+      gap: 3,
+      paddingRight: 8,
+    },
+    backKey: {
+      fontSize: 12,
+      fontWeight: "500",
+      letterSpacing: 0.2,
+      opacity: 0.6,
+    },
+    backValue: {
+      fontSize: 16,
+      fontWeight: "600",
+      letterSpacing: -0.2,
+    },
+    backHint: {
+      fontSize: 12,
+      textAlign: "center",
+      opacity: 0.5,
+    },
+
+    // Quick actions
+    dock: {
+      flexDirection: "row",
+      marginTop: 28,
+      padding: 6,
+      borderRadius: 24,
+      borderCurve: "continuous",
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.inkFaint,
+      backgroundColor: colors.white,
+      shadowColor: "#173A2B",
+      shadowOffset: { width: 0, height: 6 },
+      shadowOpacity: 0.06,
+      shadowRadius: 16,
+      elevation: 2,
+    },
+    dockItem: {
+      flex: 1,
+      alignItems: "center",
+      gap: 6,
+      paddingVertical: 12,
+      borderRadius: 18,
+      borderCurve: "continuous",
+    },
+    dockItemActive: {
+      backgroundColor: colors.forest,
+    },
+    dockLabel: {
+      fontSize: 12,
+      fontWeight: "600",
+      color: colors.inkSoft,
+    },
+    dockLabelActive: {
+      color: colors.cream,
+    },
+
+    // Card list: flat rows on the screen, no box around them
+    listHeader: {
+      flexDirection: "row",
+      alignItems: "baseline",
+      justifyContent: "space-between",
+      marginTop: 36,
+      marginBottom: 4,
+    },
+    sectionTitle: {
+      fontSize: 20,
+      fontWeight: "700",
+      letterSpacing: -0.4,
+      color: colors.forest,
+    },
+    sectionCount: {
+      fontSize: 13,
+      color: colors.inkSoft,
+    },
+    row: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 14,
+      paddingVertical: 14,
+    },
+    rowDivider: {
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.inkFaint,
+    },
+    rowIcon: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      alignItems: "center",
+      justifyContent: "center",
+    },
+    rowText: {
+      flex: 1,
+    },
+    rowTitle: {
+      fontSize: 16,
+      fontWeight: "600",
+      letterSpacing: -0.2,
+      color: colors.ink,
+    },
+    rowSub: {
+      marginTop: 2,
+      fontSize: 13,
+      color: colors.inkSoft,
+    },
+    frontDot: {
+      width: 8,
+      height: 8,
+      marginRight: 6,
+      borderRadius: 4,
+      backgroundColor: colors.gold,
+    },
+
+    footer: {
+      flexDirection: "row",
+      alignItems: "center",
+      justifyContent: "center",
+      gap: 8,
+      marginTop: 36,
+    },
+    footerText: {
+      fontSize: 13,
+      fontWeight: "500",
+      color: colors.inkSoft,
+    },
+
+    // "More" sheet
+    backdrop: {
+      flex: 1,
+      justifyContent: "flex-end",
+      backgroundColor: "rgba(0,0,0,0.4)",
+    },
+    sheet: {
+      paddingHorizontal: layout.screenPadding,
+      paddingTop: 10,
+      borderTopLeftRadius: 28,
+      borderTopRightRadius: 28,
+      borderCurve: "continuous",
+      backgroundColor: colors.white,
+    },
+    sheetHandle: {
+      alignSelf: "center",
+      width: 40,
+      height: 4,
+      marginBottom: 8,
+      borderRadius: 2,
+      backgroundColor: colors.inkFaint,
+    },
+    sheetRow: {
+      flexDirection: "row",
+      alignItems: "center",
+      gap: 14,
+      paddingVertical: 10,
+    },
+    sheetIcon: {
+      width: 40,
+      height: 40,
+      borderRadius: 14,
+      borderCurve: "continuous",
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.mist,
+    },
+    sheetLabel: {
+      flex: 1,
+      fontSize: 16,
+      fontWeight: "600",
+      letterSpacing: -0.2,
+      color: colors.forest,
+    },
+    sheetCancel: {
+      marginTop: 8,
+      paddingVertical: 15,
+      alignItems: "center",
+      borderRadius: 18,
+      borderCurve: "continuous",
+      backgroundColor: colors.mist,
+    },
+    sheetCancelText: {
+      fontSize: 16,
+      fontWeight: "600",
+      color: colors.forest,
+    },
+  });

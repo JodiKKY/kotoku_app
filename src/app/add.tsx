@@ -42,10 +42,13 @@ const categories: Category[] = [
 export default function AddScreen() {
   const router = useRouter();
 
-  function choose(category: Category) {
-    // TODO: open the form for this category, e.g. router.push(`/add/${category.id}`)
-    console.log("Selected category:", category.id);
+ function choose(category: Category) {
+  if (category.id === "manual") {
+    router.push({ pathname: "/add-template", params: { source: "manual" } });
+    return;
   }
+  Alert.alert("Coming soon", "Photo upload and scanning are the next steps.");
+}
 
   return (
     <SafeAreaView style={styles.safe} edges={["top", "bottom"]}>

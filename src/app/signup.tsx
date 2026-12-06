@@ -8,14 +8,15 @@ import {
   TextField,
   type TextInputHandle,
 } from "@/components/auth-ui";
+import { GoogleButton, OrDivider } from "@/components/google-button";
 import { colors } from "@/constants/kotoku-theme";
-import { isValidEmail, useAuth } from "@/app/lib/auth";
+import { isValidEmail, useAuth } from "../../lib/auth";
 
 const MIN_PASSWORD = 8;
 
 export default function SignUpScreen() {
   const router = useRouter();
-  const { signUp } = useAuth();
+  const { signUp, signInWithGoogle } = useAuth();
   const emailRef = useRef<TextInputHandle>(null);
   const passwordRef = useRef<TextInputHandle>(null);
   const confirmRef = useRef<TextInputHandle>(null);
@@ -26,6 +27,7 @@ export default function SignUpScreen() {
   const [confirm, setConfirm] = useState("");
   const [submitted, setSubmitted] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [googleLoading, setGoogleLoading] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const nameError = submitted && name.trim().length < 2 ? "Enter your name." : undefined;
@@ -38,8 +40,18 @@ export default function SignUpScreen() {
     submitted && confirm !== password ? "The passwords don't match." : undefined;
 
   const hasErrors = !!(nameError || emailError || passwordError || confirmError);
+  const busy = loading || googleLoading;
+
+  // Update a field and clear any server error so it doesn't linger.
+  function field(setter: (value: string) => void) {
+    return (text: string) => {
+      setter(text);
+      if (formError) setFormError(null);
+    };
+  }
 
   async function onSubmit() {
+    if (busy) return;
     setSubmitted(true);
     setFormError(null);
 
@@ -60,6 +72,21 @@ export default function SignUpScreen() {
       );
     } finally {
       setLoading(false);
+    }
+  }
+
+  async function onGoogle() {
+    if (busy) return;
+    setFormError(null);
+    try {
+      setGoogleLoading(true);
+      await signInWithGoogle(); // creates the account if it's new
+    } catch (e) {
+      setFormError(
+        e instanceof Error ? e.message : "Google sign-in didn't work. Please try again.",
+      );
+    } finally {
+      setGoogleLoading(false);
     }
   }
 
@@ -86,7 +113,7 @@ export default function SignUpScreen() {
         label="Full name"
         placeholder="Your name"
         value={name}
-        onChangeText={setName}
+        onChangeText={field(setName)}
         error={nameError}
         autoCapitalize="words"
         autoComplete="name"
@@ -100,7 +127,7 @@ export default function SignUpScreen() {
         label="Email"
         placeholder="you@example.com"
         value={email}
-        onChangeText={setEmail}
+        onChangeText={field(setEmail)}
         error={emailError}
         keyboardType="email-address"
         autoCapitalize="none"
@@ -117,7 +144,7 @@ export default function SignUpScreen() {
         placeholder="Create a password"
         hint={`At least ${MIN_PASSWORD} characters.`}
         value={password}
-        onChangeText={setPassword}
+        onChangeText={field(setPassword)}
         error={passwordError}
         secure
         autoCapitalize="none"
@@ -133,7 +160,7 @@ export default function SignUpScreen() {
         label="Confirm password"
         placeholder="Type it again"
         value={confirm}
-        onChangeText={setConfirm}
+        onChangeText={field(setConfirm)}
         error={confirmError}
         secure
         autoCapitalize="none"
@@ -151,6 +178,10 @@ export default function SignUpScreen() {
       )}
 
       <PrimaryButton label="Create account" onPress={onSubmit} loading={loading} />
+
+      <OrDivider />
+
+      <GoogleButton onPress={onGoogle} loading={googleLoading} label="Sign up with Google" />
     </AuthScreen>
   );
 }
