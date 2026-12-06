@@ -1,3 +1,4 @@
+import Constants, { ExecutionEnvironment } from "expo-constants";
 import {
   createUserWithEmailAndPassword,
   getAdditionalUserInfo,
@@ -13,6 +14,9 @@ import {
 import { doc, serverTimestamp, setDoc } from "firebase/firestore";
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { auth, db } from "./firebase";
+
+// Expo Go doesn't include the native Google Sign-In code, so we never load it there.
+const isExpoGo = Constants.executionEnvironment === ExecutionEnvironment.StoreClient;
 
 export type AppUser = { uid: string; name: string; email: string };
 
@@ -109,16 +113,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
 
     async signInWithGoogle() {
-      // Loaded lazily so Expo Go (which can't run this library) doesn't crash.
-      let mod: typeof import("@react-native-google-signin/google-signin");
-      try {
-        mod = await import("@react-native-google-signin/google-signin");
-      } catch {
+      if (isExpoGo) {
         throw new Error(
-          "Google sign-in needs a development build and won't work in Expo Go. Use email for now.",
+          "Google sign-in needs a development build and doesn't work in Expo Go. Use email for now.",
         );
       }
-      const { GoogleSignin, isSuccessResponse, statusCodes } = mod;
+
+      let google: typeof import("@react-native-google-signin/google-signin");
+      try {
+        google = await import("@react-native-google-signin/google-signin");
+      } catch {
+        throw new Error("Google sign-in isn't set up in this build yet.");
+      }
+      const { GoogleSignin, isSuccessResponse, statusCodes } = google;
 
       try {
         GoogleSignin.configure({
@@ -160,11 +167,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     },
 
     async signOut() {
-      try {
-        const { GoogleSignin } = await import("@react-native-google-signin/google-signin");
-        await GoogleSignin.signOut(); // so the account picker shows again next time
-      } catch {
-        // not signed in with Google, or running in Expo Go
+      // Only try to sign out of Google where the Google module actually exists
+      if (!isExpoGo) {
+        try {
+          const { GoogleSignin } = await import("@react-native-google-signin/google-signin");
+          await GoogleSignin.signOut(); // so the account picker shows again next time
+        } catch {
+          // not signed in with Google
+        }
       }
       await firebaseSignOut(auth);
     },

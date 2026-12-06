@@ -27,6 +27,54 @@ const modes: { id: Mode; label: string; icon: IconName }[] = [
   { id: "dark", label: "Dark", icon: "weather-night" },
 ];
 
+// Defined at module level so it keeps a stable identity between renders
+// (a component declared inside another component remounts every render).
+function Row({
+  icon,
+  label,
+  value,
+  onPress,
+  danger,
+}: {
+  icon: IconName;
+  label: string;
+  value?: string;
+  onPress?: () => void;
+  danger?: boolean;
+}) {
+  const { colors } = useTheme();
+
+  return (
+    <Pressable
+      accessibilityRole={onPress ? "button" : undefined}
+      disabled={!onPress}
+      onPress={onPress}
+      style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
+    >
+      <View style={[styles.rowIcon, { backgroundColor: colors.mist }]}>
+        <MaterialCommunityIcons
+          name={icon}
+          size={20}
+          color={danger ? colors.danger : colors.forest}
+        />
+      </View>
+      <View style={{ flex: 1 }}>
+        <Text style={[styles.rowLabel, { color: danger ? colors.danger : colors.ink }]}>
+          {label}
+        </Text>
+        {value ? (
+          <Text style={[styles.rowValue, { color: colors.inkSoft }]} numberOfLines={1}>
+            {value}
+          </Text>
+        ) : null}
+      </View>
+      {onPress && !danger ? (
+        <MaterialCommunityIcons name="chevron-right" size={22} color={colors.inkSoft} />
+      ) : null}
+    </Pressable>
+  );
+}
+
 export default function ProfileScreen() {
   const router = useRouter();
   const { colors, mode, setMode } = useTheme();
@@ -76,50 +124,6 @@ export default function ProfileScreen() {
       { text: "Cancel", style: "cancel" },
       { text: "Log out", style: "destructive", onPress: signOut },
     ]);
-  }
-
-  function Row({
-    icon,
-    label,
-    value,
-    onPress,
-    danger,
-  }: {
-    icon: IconName;
-    label: string;
-    value?: string;
-    onPress?: () => void;
-    danger?: boolean;
-  }) {
-    return (
-      <Pressable
-        accessibilityRole={onPress ? "button" : undefined}
-        disabled={!onPress}
-        onPress={onPress}
-        style={({ pressed }) => [styles.row, pressed && { opacity: 0.6 }]}
-      >
-        <View style={[styles.rowIcon, { backgroundColor: colors.mist }]}>
-          <MaterialCommunityIcons
-            name={icon}
-            size={20}
-            color={danger ? colors.danger : colors.forest}
-          />
-        </View>
-        <View style={{ flex: 1 }}>
-          <Text style={[styles.rowLabel, { color: danger ? colors.danger : colors.ink }]}>
-            {label}
-          </Text>
-          {value ? (
-            <Text style={[styles.rowValue, { color: colors.inkSoft }]} numberOfLines={1}>
-              {value}
-            </Text>
-          ) : null}
-        </View>
-        {onPress && !danger ? (
-          <MaterialCommunityIcons name="chevron-right" size={22} color={colors.inkSoft} />
-        ) : null}
-      </Pressable>
-    );
   }
 
   const divider = { borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.inkFaint };

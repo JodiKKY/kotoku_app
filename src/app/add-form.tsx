@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PrimaryButton, TextField } from "@/components/auth-ui";
+import { CountryPicker } from "@/components/country-picker"; // adjust if your picker lives elsewhere
 import { getTemplate, type TemplateField } from "@/constants/card-templates";
 import { colors, layout } from "@/constants/kotoku-theme";
 import { useAuth } from "@/lib/auth";
@@ -19,7 +20,15 @@ export default function AddFormScreen() {
   const template = getTemplate(templateId);
 
   const [name, setName] = useState(template?.defaultName ?? "");
-  const [values, setValues] = useState<Record<string, string>>({});
+
+  // Start each field at its default, e.g. the contact card begins on Ghana
+  const [values, setValues] = useState<Record<string, string>>(() =>
+    Object.fromEntries(
+      (template?.fields ?? [])
+        .filter((f) => f.defaultValue)
+        .map((f) => [f.key, f.defaultValue as string]),
+    ),
+  );
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -31,19 +40,24 @@ export default function AddFormScreen() {
     );
   }
 
+  // Runs on every keystroke: digits only, then the template's format, then the length limit
   function setField(field: TemplateField, text: string) {
     let next = field.digitsOnly ? text.replace(/\D/g, "") : text;
+    if (field.format) next = field.format(next);
     if (field.maxLength) next = next.slice(0, field.maxLength);
     setValues((prev) => ({ ...prev, [field.key]: next }));
   }
 
   function validate(field: TemplateField): string | undefined {
     const value = (values[field.key] ?? "").trim();
-    if (field.required && !value) return `${field.label} is required.`;
-    if (field.digitsOnly && field.maxLength && value && value.length !== field.maxLength) {
+    if (field.required && !value) {
+      return field.kind === "country" ? "Choose a country." : `${field.label} is required.`;
+    }
+    if (!value) return undefined; // optional and empty is fine
+    if (field.digitsOnly && field.maxLength && value.length !== field.maxLength) {
       return `Enter ${field.maxLength} digits.`;
     }
-    return undefined;
+    return field.validate?.(value) ?? undefined; // the template's own rule
   }
 
   const nameError =
@@ -124,20 +138,41 @@ export default function AddFormScreen() {
             returnKeyType="next"
           />
 
-          {template.fields.map((field) => (
-            <TextField
-              key={field.key}
-              label={field.required ? field.label : `${field.label} (optional)`}
-              placeholder={field.placeholder}
-              value={values[field.key] ?? ""}
-              onChangeText={(text) => setField(field, text)}
-              error={submitted ? validate(field) : undefined}
-              keyboardType={field.keyboard ?? "default"}
-              autoCapitalize={field.capitalize ?? "sentences"}
-              autoCorrect={false}
-              returnKeyType="next"
-            />
-          ))}
+          {template.fields.map((field) => {
+            const label = field.required ? field.label : `${field.label} (optional)`;
+            const error = submitted ? validate(field) : undefined;
+
+            // Country field: a picker instead of a text box
+            if (field.kind === "country") {
+              return (
+                <View key={field.key} style={styles.pickerWrap}>
+                  <Text style={styles.fieldLabel}>{label}</Text>
+                  <CountryPicker
+                    value={values[field.key]}
+                    onChange={(code) => setValues((prev) => ({ ...prev, [field.key]: code }))}
+                  />
+                  {error ? <Text style={styles.error}>{error}</Text> : null}
+                </View>
+              );
+            }
+
+            return (
+              <TextField
+                key={field.key}
+                label={label}
+                placeholder={field.placeholder}
+                value={values[field.key] ?? ""}
+                onChangeText={(text) => setField(field, text)}
+                error={error}
+                keyboardType={field.keyboard ?? "default"}
+                autoCapitalize={field.capitalize ?? "sentences"}
+                autoCorrect={false}
+                secureTextEntry={field.secret}
+                multiline={field.multiline}
+                returnKeyType={field.multiline ? "default" : "next"}
+              />
+            );
+          })}
 
           <PrimaryButton label="Save to wallet" onPress={onSave} loading={saving} />
         </View>
@@ -165,5 +200,8 @@ const styles = StyleSheet.create({
   },
   noteText: { flex: 1, fontSize: 13, color: colors.forest },
   form: { marginTop: 24, gap: 16 },
+  pickerWrap: { gap: 6 },
+  fieldLabel: { fontSize: 14, fontWeight: "600", color: colors.forest },
+  error: { fontSize: 13, color: colors.danger },
   pressed: { opacity: 0.7 },
 });

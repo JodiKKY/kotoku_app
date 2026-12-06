@@ -19,13 +19,12 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { KotokuMark } from "@/components/auth-ui";
 import { CARD_RATIO, PassCard, type Pass, type PassType } from "@/components/pass-card";
 import { getTemplate } from "@/constants/card-templates";
-import { colors as baseColors, layout } from "@/constants/kotoku-theme";
+import { layout, type Palette } from "@/constants/kotoku-theme";
 import { useAuth } from "@/lib/auth";
 import { deleteCard, watchCards } from "@/lib/cards";
 import { useTheme } from "@/lib/theme";
 
 type IconName = ComponentProps<typeof MaterialCommunityIcons>["name"];
-type Palette = { [K in keyof typeof baseColors]: string };
 type WalletPass = Pass & { template?: string; fields?: Record<string, string> };
 type Filter = "all" | PassType;
 
@@ -52,10 +51,24 @@ const sectionName: Record<Filter, string> = {
   reward: "Perks & coupons",
 };
 
-// Colours that follow the light / dark theme
-const makeLook = (c: Palette): Record<PassType, { background: string; foreground: string }> => ({
-  bank: { background: c.forest, foreground: c.cream },
-  reward: { background: c.gold, foreground: c.forest },
+// Shown to people who haven't logged in yet, so they can see how the wallet looks
+const sampleCards = [
+  { id: "sample-bank", label: "Sample bank card", number: "•••• 4582", type: "bank" },
+  { id: "sample-id", label: "Sample Ghana Card", number: "ID · ••••7", type: "id" },
+  { id: "sample-reward", label: "Sample loyalty card", number: "Member · 2840", type: "reward" },
+];
+
+// Colours that follow the light / dark theme.
+// In dark mode `forest` is a light green, so the bank card uses the darker
+// sage with light text, and the reward card keeps dark text on gold.
+const makeLook = (
+  c: Palette,
+  isDark: boolean,
+): Record<PassType, { background: string; foreground: string }> => ({
+  bank: isDark
+    ? { background: c.sage, foreground: c.ink }
+    : { background: c.forest, foreground: c.cream },
+  reward: { background: c.gold, foreground: "#173A2B" }, // gold is bright in both modes
   id: { background: c.paper, foreground: c.forest },
 });
 
@@ -71,27 +84,47 @@ function CardBack({
   width,
   height,
   onPress,
+  active,
   styles,
 }: {
   pass: WalletPass;
   width: number;
   height: number;
   onPress: () => void;
+  active: boolean; // true while this card is turned over
   styles: ReturnType<typeof makeStyles>;
 }) {
   const template = getTemplate(pass.template);
-  const rows: [string, string][] = template
+
+  // [label, value, hidden]. Secret and encrypted fields stay hidden until revealed
+  const rows: [string, string, boolean][] = template
     ? [
-        ["Name", pass.label],
+        ["Name", pass.label, false],
         ...template.fields
           .filter((f) => pass.fields?.[f.key])
-          .map((f): [string, string] => [f.label, pass.fields![f.key]]),
+          .map((f): [string, string, boolean] => [
+            f.label,
+            pass.fields![f.key],
+            !!(f.secret || f.encrypted),
+          ]),
       ]
     : [
-        ["Name", pass.label],
-        ["Type", typeName[pass.type]],
-        ["Details", pass.number],
+        ["Name", pass.label, false],
+        ["Type", typeName[pass.type], false],
+        ["Details", pass.number, false],
       ];
+  const hasHidden = rows.some((r) => r[2]);
+
+  // Hidden by default. Hides again when the card is flipped back, or after 20 seconds
+  const [revealed, setRevealed] = useState(false);
+  useEffect(() => {
+    if (!active) setRevealed(false);
+  }, [active]);
+  useEffect(() => {
+    if (!revealed) return;
+    const timer = setTimeout(() => setRevealed(false), 20000);
+    return () => clearTimeout(timer);
+  }, [revealed]);
 
   return (
     <Pressable
@@ -112,16 +145,31 @@ function CardBack({
         <View style={styles.backHeader}>
           <MaterialCommunityIcons name={listIcon[pass.type]} size={18} color={pass.foreground} />
           <Text style={[styles.backHeading, { color: pass.foreground }]}>Card details</Text>
+          {hasHidden && (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={revealed ? "Hide private details" : "Show private details"}
+              hitSlop={12}
+              onPress={() => setRevealed((r) => !r)}
+              style={styles.backEye}
+            >
+              <MaterialCommunityIcons
+                name={revealed ? "eye-off-outline" : "eye-outline"}
+                size={22}
+                color={pass.foreground}
+              />
+            </Pressable>
+          )}
         </View>
         <View style={[styles.backDivider, { backgroundColor: pass.foreground }]} />
       </View>
 
       <View style={styles.backRows}>
-        {rows.map(([key, value]) => (
+        {rows.map(([key, value, hidden]) => (
           <View key={key} style={styles.backRow}>
             <Text style={[styles.backKey, { color: pass.foreground }]}>{key}</Text>
             <Text style={[styles.backValue, { color: pass.foreground }]} numberOfLines={1}>
-              {value}
+              {hidden && !revealed ? "••••••••" : value}
             </Text>
           </View>
         ))}
@@ -136,25 +184,26 @@ export default function HomeScreen() {
   const router = useRouter();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
-  const { colors } = useTheme();
+  const { colors, isDark } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
-  const look = useMemo(() => makeLook(colors), [colors]);
+  const look = useMemo(() => makeLook(colors, isDark), [colors, isDark]);
   const listTint = useMemo(() => makeTint(colors), [colors]);
 
   const { user, signOut } = useAuth();
   const uid = user?.uid;
+  const isGuest = !user; // not logged in: they can look around, but nothing is saved
   const firstName = user?.name.trim().split(" ")[0] ?? "there";
   const initial = (user?.name.trim().charAt(0) || "?").toUpperCase();
   const cardWidth = width - layout.screenPadding * 2;
   const cardHeight = cardWidth / CARD_RATIO;
 
-  // Cards from Firestore (newest first)
+  // Cards from Firestore (newest first). Guests see sample cards instead.
   const [cards, setCards] = useState<any[]>([]);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
     if (!uid) {
-      setCards([]);
+      setCards(sampleCards);
       setLoaded(true);
       return;
     }
@@ -310,7 +359,20 @@ export default function HomeScreen() {
     router.push("/profile");
   }
 
+  // Guests can look around, but saving needs an account
+  function promptLogin() {
+    Alert.alert("Log in to save cards", "Create an account or log in to save your own cards.", [
+      { text: "Not now", style: "cancel" },
+      { text: "Create account", onPress: () => router.push("/signup") },
+      { text: "Log in", onPress: () => router.push("/login") },
+    ]);
+  }
+
   function addCard() {
+    if (isGuest) {
+      promptLogin();
+      return;
+    }
     router.push("/add");
   }
 
@@ -466,6 +528,11 @@ export default function HomeScreen() {
               showDetails();
             },
           },
+        ]
+      : []),
+    // Sample cards can't be deleted
+    ...(frontCard && !isGuest
+      ? [
           {
             icon: "trash-can-outline" as IconName,
             label: `Delete “${frontCard.label}”`,
@@ -474,22 +541,44 @@ export default function HomeScreen() {
           },
         ]
       : []),
-    {
-      icon: "account-circle-outline",
-      label: "Profile and settings",
-      onPress: () => {
-        setMenuOpen(false);
-        openProfile();
-      },
-    },
-    {
-      icon: "logout",
-      label: "Log out",
-      onPress: () => {
-        setMenuOpen(false);
-        signOut();
-      },
-    },
+    // Guests are offered log in / sign up. People who are logged in get profile / log out.
+    ...(isGuest
+      ? [
+          {
+            icon: "login" as IconName,
+            label: "Log in",
+            onPress: () => {
+              setMenuOpen(false);
+              router.push("/login");
+            },
+          },
+          {
+            icon: "account-plus-outline" as IconName,
+            label: "Create account",
+            onPress: () => {
+              setMenuOpen(false);
+              router.push("/signup");
+            },
+          },
+        ]
+      : [
+          {
+            icon: "account-circle-outline" as IconName,
+            label: "Profile and settings",
+            onPress: () => {
+              setMenuOpen(false);
+              openProfile();
+            },
+          },
+          {
+            icon: "logout" as IconName,
+            label: "Log out",
+            onPress: () => {
+              setMenuOpen(false);
+              signOut();
+            },
+          },
+        ]),
   ];
 
   return (
@@ -499,26 +588,40 @@ export default function HomeScreen() {
         showsVerticalScrollIndicator={false}
         contentInsetAdjustmentBehavior="automatic"
       >
-        {/* Top bar: logo on the left, profile on the right */}
+        {/* Top bar: logo on the left, "Log in" (guests) or profile (logged in) on the right */}
         <View style={styles.topBar}>
           <View style={styles.brand}>
             <KotokuMark size={36} />
             <Text style={styles.brandText}>Kotoku</Text>
           </View>
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Your profile"
-            hitSlop={8}
-            onPress={openProfile}
-            style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}
-          >
-            <Text style={styles.avatarText}>{initial}</Text>
-          </Pressable>
+          {isGuest ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Log in"
+              hitSlop={8}
+              onPress={() => router.push("/login")}
+              style={({ pressed }) => [styles.loginPill, pressed && styles.pressed]}
+            >
+              <Text style={styles.loginPillText}>Log in</Text>
+            </Pressable>
+          ) : (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Your profile"
+              hitSlop={8}
+              onPress={openProfile}
+              style={({ pressed }) => [styles.avatar, pressed && styles.pressed]}
+            >
+              <Text style={styles.avatarText}>{initial}</Text>
+            </Pressable>
+          )}
         </View>
 
         {/* Greeting */}
         <View style={styles.header}>
-          <Text style={styles.hello}>A little hello, {firstName}</Text>
+          <Text style={styles.hello}>
+            {isGuest ? "Welcome to Kotoku" : `A little hello, ${firstName}`}
+          </Text>
           <Text style={styles.title}>{filter === "all" ? "Wallet" : sectionName[filter]}</Text>
         </View>
 
@@ -650,6 +753,7 @@ export default function HomeScreen() {
                           width={cardWidth}
                           height={cardHeight}
                           onPress={() => onCardPress(pass.id)}
+                          active={isFlipped}
                           styles={styles}
                         />
                       </Animated.View>
@@ -722,17 +826,12 @@ export default function HomeScreen() {
                       <Text style={styles.rowTitle}>{pass.label}</Text>
                       <Text style={styles.rowSub}>{pass.number}</Text>
                     </View>
-                    {/* A gold dot marks the card that is on top of the stack */}
-                    {isOnTop ? (
-                      <View style={styles.frontDot} />
-                    ) : (
-                      <MaterialCommunityIcons
-                        name="chevron-right"
-                        size={20}
-                        color={colors.inkSoft}
-                        style={{ opacity: 0.55 }}
-                      />
-                    )}
+                    <MaterialCommunityIcons
+                      name="chevron-right"
+                      size={20}
+                      color={colors.inkSoft}
+                      style={{ opacity: 0.55 }}
+                    />
                   </Pressable>
                 );
               })}
@@ -755,8 +854,7 @@ export default function HomeScreen() {
           onPress={addCard}
           style={({ pressed }) => [styles.fab, pressed && styles.fabPressed]}
         >
-          <MaterialCommunityIcons name="plus" size={22} color={colors.cream} />
-          <Text style={styles.fabText}>Add card</Text>
+          <MaterialCommunityIcons name="plus" size={28} color={colors.cream} />
         </Pressable>
       </View>
 
@@ -851,6 +949,19 @@ const makeStyles = (colors: Palette) =>
       fontWeight: "700",
       color: colors.forest,
     },
+    loginPill: {
+      height: 42,
+      paddingHorizontal: 20,
+      borderRadius: 21,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: colors.forest,
+    },
+    loginPillText: {
+      fontSize: 15,
+      fontWeight: "700",
+      color: colors.cream,
+    },
     header: {
       marginTop: 28,
       marginBottom: 24,
@@ -870,21 +981,20 @@ const makeStyles = (colors: Palette) =>
       opacity: 0.7,
     },
 
-    // Add-card pill, centred above the bottom edge
+    // Add-card button, bottom right
     fabWrap: {
       position: "absolute",
       left: 0,
       right: 0,
-      alignItems: "center",
+      paddingHorizontal: layout.screenPadding,
+      alignItems: "flex-end",
     },
     fab: {
-      flexDirection: "row",
+      width: 60,
+      height: 60,
+      borderRadius: 30,
       alignItems: "center",
-      gap: 8,
-      height: 56,
-      paddingLeft: 18,
-      paddingRight: 24,
-      borderRadius: 28,
+      justifyContent: "center",
       backgroundColor: colors.forest,
       shadowColor: "#173A2B",
       shadowOffset: { width: 0, height: 10 },
@@ -895,12 +1005,6 @@ const makeStyles = (colors: Palette) =>
     fabPressed: {
       opacity: 0.9,
       transform: [{ scale: 0.97 }],
-    },
-    fabText: {
-      fontSize: 16,
-      fontWeight: "700",
-      letterSpacing: -0.2,
-      color: colors.cream,
     },
 
     stack: {
@@ -973,6 +1077,9 @@ const makeStyles = (colors: Palette) =>
       fontSize: 15,
       fontWeight: "700",
       letterSpacing: -0.1,
+    },
+    backEye: {
+      marginLeft: "auto",
     },
     backDivider: {
       height: StyleSheet.hairlineWidth,
@@ -1090,13 +1197,6 @@ const makeStyles = (colors: Palette) =>
       marginTop: 2,
       fontSize: 13,
       color: colors.inkSoft,
-    },
-    frontDot: {
-      width: 8,
-      height: 8,
-      marginRight: 6,
-      borderRadius: 4,
-      backgroundColor: colors.gold,
     },
 
     footer: {
