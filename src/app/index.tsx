@@ -25,6 +25,7 @@ import { useAuth } from "@/lib/auth";
 import { confirmIdentity } from "@/lib/biometrics";
 import { deleteCard, setCardLocked, watchCards } from "@/lib/cards";
 import { useTheme } from "@/lib/theme";
+import { MoreSheet, type MoreItem, type MoreSection } from "@/components/";
 
 type IconName = ComponentProps<typeof MaterialCommunityIcons>["name"];
 type WalletPass = Pass & {
