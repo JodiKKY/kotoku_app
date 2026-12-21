@@ -36,15 +36,24 @@
         }
       ],
       "@react-native-google-signin/google-signin",
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-local-authentication",
+        {
+          "faceIDPermission": "Allow Kotoku to use Face ID to unlock your cards."
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Kotoku needs access to your photos to add cards.",
+          "cameraPermission": "Kotoku needs the camera to scan your cards."
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     }
-  },
-  "expo-image-picker": {
-    "photosPermission": "Kotoku needs access to your photos to add cards.",
-    "cameraPermission": "Kotoku needs the camera to scan your cards."
   }
 }

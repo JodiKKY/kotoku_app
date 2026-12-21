@@ -7,10 +7,10 @@ import {
   orderBy,
   query,
   serverTimestamp,
+  updateDoc,
 } from "firebase/firestore";
 import type { PassType } from "@/components/pass-card";
 import { db } from "./firebase";
-
 
 export type SavedCard = {
   id: string;
@@ -21,6 +21,7 @@ export type SavedCard = {
   fields?: Record<string, string>;
   source?: "manual" | "upload" | "scan";
   imageUrl?: string; // added in Step 4
+  locked?: boolean; // details stay hidden until unlocked with Face ID, fingerprint or passcode
 };
 const cardsRef = (uid: string) => collection(db, "users", uid, "cards");
 
@@ -49,6 +50,11 @@ export async function saveCard(uid: string, card: Omit<SavedCard, "id">) {
   await addDoc(cardsRef(uid), { ...data, createdAt: serverTimestamp() });
 }
 
-   export function deleteCard(uid: string, id: string) {
-     return deleteDoc(doc(db, "users", uid, "cards", id));
-   }
+// Lock or unlock one card
+export function setCardLocked(uid: string, id: string, locked: boolean) {
+  return updateDoc(doc(db, "users", uid, "cards", id), { locked });
+}
+
+export function deleteCard(uid: string, id: string) {
+  return deleteDoc(doc(db, "users", uid, "cards", id));
+}

@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from "@expo/vector-icons";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Pressable, ScrollView, StyleSheet, Switch, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { PrimaryButton, TextField } from "@/components/auth-ui";
 import { CountryPicker } from "@/components/country-picker"; // adjust if your picker lives elsewhere
@@ -14,7 +14,7 @@ export default function AddFormScreen() {
   const router = useRouter();
   const { user } = useAuth();
   const { template: templateId, source } = useLocalSearchParams<{
-    template: string;
+    template: string;  
     source?: string;
   }>();
   const template = getTemplate(templateId);
@@ -29,6 +29,7 @@ export default function AddFormScreen() {
         .map((f) => [f.key, f.defaultValue as string]),
     ),
   );
+  const [locked, setLocked] = useState(false); // keep the card's details hidden until unlocked
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
 
@@ -86,6 +87,7 @@ export default function AddFormScreen() {
         type: template.type,
         template: template.id,
         fields: clean,
+        locked,
         source: source === "upload" || source === "scan" ? source : "manual",
       });
       router.dismissAll(); // back to the wallet
@@ -174,6 +176,25 @@ export default function AddFormScreen() {
             );
           })}
 
+          {/* Lock: the card's details stay hidden until the person unlocks them */}
+          <View style={styles.lockRow}>
+            <MaterialCommunityIcons name="lock-outline" size={22} color={colors.forest} />
+            <View style={styles.lockText}>
+              <Text style={styles.lockTitle}>Keep this card locked</Text>
+              <Text style={styles.lockSub}>
+                Its details stay hidden until you unlock them with Face ID, fingerprint or your
+                phone passcode.
+              </Text>
+            </View>
+            <Switch
+              value={locked}
+              onValueChange={setLocked}
+              trackColor={{ false: colors.inkFaint, true: colors.forest }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel="Keep this card locked"
+            />
+          </View>
+
           <PrimaryButton label="Save to wallet" onPress={onSave} loading={saving} />
         </View>
       </ScrollView>
@@ -203,5 +224,17 @@ const styles = StyleSheet.create({
   pickerWrap: { gap: 6 },
   fieldLabel: { fontSize: 14, fontWeight: "600", color: colors.forest },
   error: { fontSize: 13, color: colors.danger },
+  lockRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    padding: 14,
+    borderRadius: 16,
+    borderCurve: "continuous",
+    backgroundColor: colors.white,
+  },
+  lockText: { flex: 1 },
+  lockTitle: { fontSize: 15, fontWeight: "600", color: colors.forest },
+  lockSub: { marginTop: 2, fontSize: 12.5, lineHeight: 17, color: colors.inkSoft },
   pressed: { opacity: 0.7 },
 });

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type ComponentProps } from "react
 import {
   Alert,
   Animated,
+  AppState,
   Easing,
   LayoutAnimation,
   Modal,
@@ -21,11 +22,16 @@ import { CARD_RATIO, PassCard, type Pass, type PassType } from "@/components/pas
 import { getTemplate } from "@/constants/card-templates";
 import { layout, type Palette } from "@/constants/kotoku-theme";
 import { useAuth } from "@/lib/auth";
-import { deleteCard, watchCards } from "@/lib/cards";
+import { confirmIdentity } from "@/lib/biometrics";
+import { deleteCard, setCardLocked, watchCards } from "@/lib/cards";
 import { useTheme } from "@/lib/theme";
 
 type IconName = ComponentProps<typeof MaterialCommunityIcons>["name"];
-type WalletPass = Pass & { template?: string; fields?: Record<string, string> };
+type WalletPass = Pass & {
+  template?: string;
+  fields?: Record<string, string>;
+  canHide?: boolean; // has something to hide, so it gets an eye
+};
 type Filter = "all" | PassType;
 
 // How much each card behind the front one shrinks. Set to 0 for a flat stack.
@@ -78,25 +84,31 @@ const makeTint = (c: Palette): Record<PassType, string> => ({
   reward: c.mist,
 });
 
-// The back of a card: all of its details
+// The back of a card: all of its details. Private ones stay as dots until the eye is tapped.
 function CardBack({
   pass,
   width,
   height,
   onPress,
-  active,
+  revealed,
+  canHide,
+  onToggle,
   styles,
 }: {
   pass: WalletPass;
   width: number;
   height: number;
   onPress: () => void;
-  active: boolean; // true while this card is turned over
+  revealed: boolean; // private details are showing
+  canHide: boolean; // there is something to hide, so show the eye
+  onToggle: () => void; // the eye
   styles: ReturnType<typeof makeStyles>;
 }) {
   const template = getTemplate(pass.template);
+  const locked = !!pass.locked;
 
-  // [label, value, hidden]. Secret and encrypted fields stay hidden until revealed
+  // [label, value, hidden]. A template's private fields are hidden until the eye is tapped.
+  // On a locked card everything except the name is hidden.
   const rows: [string, string, boolean][] = template
     ? [
         ["Name", pass.label, false],
@@ -105,26 +117,14 @@ function CardBack({
           .map((f): [string, string, boolean] => [
             f.label,
             pass.fields![f.key],
-            !!(f.secret || f.encrypted),
+            locked || !!(f.secret || f.encrypted || f.sensitive),
           ]),
       ]
     : [
         ["Name", pass.label, false],
-        ["Type", typeName[pass.type], false],
-        ["Details", pass.number, false],
+        ["Type", typeName[pass.type], locked],
+        ["Details", pass.number, locked],
       ];
-  const hasHidden = rows.some((r) => r[2]);
-
-  // Hidden by default. Hides again when the card is flipped back, or after 20 seconds
-  const [revealed, setRevealed] = useState(false);
-  useEffect(() => {
-    if (!active) setRevealed(false);
-  }, [active]);
-  useEffect(() => {
-    if (!revealed) return;
-    const timer = setTimeout(() => setRevealed(false), 20000);
-    return () => clearTimeout(timer);
-  }, [revealed]);
 
   return (
     <Pressable
@@ -145,12 +145,20 @@ function CardBack({
         <View style={styles.backHeader}>
           <MaterialCommunityIcons name={listIcon[pass.type]} size={18} color={pass.foreground} />
           <Text style={[styles.backHeading, { color: pass.foreground }]}>Card details</Text>
-          {hasHidden && (
+          {locked && (
+            <MaterialCommunityIcons
+              name="lock"
+              size={14}
+              color={pass.foreground}
+              style={{ opacity: 0.7 }}
+            />
+          )}
+          {canHide && (
             <Pressable
               accessibilityRole="button"
               accessibilityLabel={revealed ? "Hide private details" : "Show private details"}
               hitSlop={12}
-              onPress={() => setRevealed((r) => !r)}
+              onPress={onToggle}
               style={styles.backEye}
             >
               <MaterialCommunityIcons
@@ -228,19 +236,29 @@ export default function HomeScreen() {
     }).start();
   }, [loaded, enter]);
 
-  // Colours are applied here, so the cards change when the theme changes
+  // Colours are applied here, so the cards change when the theme changes.
+  // A card gets an eye if it is locked, or has private details of its own.
   const passes: WalletPass[] = useMemo(
     () =>
-      cards.map((c) => ({
-        id: c.id,
-        label: c.label,
-        number: c.number,
-        type: c.type,
-        template: c.template,
-        fields: c.fields,
-        ...(look[c.type as PassType] ?? look.bank),
-      })),
-    [cards, look],
+      cards.map((c) => {
+        const template = getTemplate(c.template);
+        const hasPrivate = !!template?.fields.some(
+          (f) => c.fields?.[f.key] && (f.secret || f.encrypted || f.sensitive),
+        );
+        const locked = !isGuest && !!c.locked;
+        return {
+          id: c.id,
+          label: c.label,
+          number: c.number,
+          type: c.type,
+          template: c.template,
+          fields: c.fields,
+          locked,
+          canHide: locked || hasPrivate,
+          ...(look[c.type as PassType] ?? look.bank),
+        };
+      }),
+    [cards, look, isGuest],
   );
 
   // Which kind of card the wallet is showing, and the "More" sheet
@@ -256,6 +274,9 @@ export default function HomeScreen() {
   const [order, setOrder] = useState<string[]>([]);
   const [lockedId, setLockedId] = useState<string | null>(null);
   const [flippedId, setFlippedId] = useState<string | null>(null);
+
+  // The card whose private details are showing right now (only one at a time)
+  const [revealedId, setRevealedId] = useState<string | null>(null);
 
   // Keep the shuffle order in step with the visible cards:
   // drop hidden or deleted cards, and put new ones on top.
@@ -279,6 +300,25 @@ export default function HomeScreen() {
   const flip = useRef(new Animated.Value(0)).current; // 0 = front, 1 = back
   const busy = useRef(false);
   const swipeRef = useRef<(dir: 1 | -1) => void>(() => {});
+
+  // Private details hide again after 20 seconds, when the card is turned back,
+  // or when the app goes to the background
+  useEffect(() => {
+    if (!revealedId) return;
+    const timer = setTimeout(() => setRevealedId(null), 20000);
+    return () => clearTimeout(timer);
+  }, [revealedId]);
+
+  useEffect(() => {
+    if (revealedId && flippedId !== revealedId) setRevealedId(null);
+  }, [flippedId, revealedId]);
+
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (state) => {
+      if (state !== "active") setRevealedId(null);
+    });
+    return () => sub.remove();
+  }, []);
 
   const rotate = dragX.interpolate({
     inputRange: [-cardWidth, 0, cardWidth],
@@ -412,6 +452,25 @@ export default function HomeScreen() {
     else bringToFront(id);
   }
 
+  // The eye on the front of a card: opens it with the private details showing.
+  // A locked card asks for Face ID, fingerprint or the phone passcode first.
+  async function openWithEye(pass: WalletPass) {
+    if (busy.current) return;
+    if (pass.locked && !(await confirmIdentity(`Unlock “${pass.label}”`))) return;
+    setRevealedId(pass.id);
+    if (flippedId !== pass.id) flipCard(pass.id);
+  }
+
+  // The eye on the back: hide the private details again, or show them (locked cards ask first)
+  async function toggleReveal(pass: WalletPass) {
+    if (revealedId === pass.id) {
+      setRevealedId(null);
+      return;
+    }
+    if (pass.locked && !(await confirmIdentity(`Unlock “${pass.label}”`))) return;
+    setRevealedId(pass.id);
+  }
+
   // ---- Quick actions ----
 
   // Switch which kind of card the wallet shows
@@ -442,6 +501,23 @@ export default function HomeScreen() {
       return;
     }
     flipCard(frontId);
+  }
+
+  // Lock or unlock the front card. Unlocking asks for Face ID, fingerprint or passcode first.
+  async function toggleLock() {
+    const target = frontCard;
+    if (!target || !uid) return;
+    setMenuOpen(false);
+    // Let the sheet close first, or the phone's unlock prompt can clash with it
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    try {
+      if (target.locked && !(await confirmIdentity(`Unlock “${target.label}”`))) return;
+      if (revealedId === target.id) setRevealedId(null);
+      await setCardLocked(uid, target.id, !target.locked);
+    } catch (e) {
+      console.warn("Could not change the lock", e);
+      Alert.alert("Couldn't update", "Please check your connection and try again.");
+    }
   }
 
   // Delete the front card (after asking first)
@@ -527,6 +603,18 @@ export default function HomeScreen() {
               setMenuOpen(false);
               showDetails();
             },
+          },
+        ]
+      : []),
+    // Lock or unlock the front card (not for the guest sample cards)
+    ...(frontCard && !isGuest
+      ? [
+          {
+            icon: (frontCard.locked ? "lock-open-outline" : "lock-outline") as IconName,
+            label: frontCard.locked
+              ? `Unlock “${frontCard.label}”`
+              : `Lock “${frontCard.label}”`,
+            onPress: toggleLock,
           },
         ]
       : []),
@@ -733,6 +821,25 @@ export default function HomeScreen() {
                           width={cardWidth}
                           onPress={() => onCardPress(pass.id)}
                         />
+
+                        {/* The eye: opens the card with its private details showing */}
+                        {isFront && pass.canHide && (
+                          <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={
+                              pass.locked ? "Unlock and show card details" : "Show card details"
+                            }
+                            hitSlop={10}
+                            onPress={() => openWithEye(pass)}
+                            style={({ pressed }) => [styles.frontEye, pressed && styles.pressed]}
+                          >
+                            <MaterialCommunityIcons
+                              name="eye-outline"
+                              size={20}
+                              color={pass.foreground}
+                            />
+                          </Pressable>
+                        )}
                       </Animated.View>
 
                       {/* Back face: full details */}
@@ -753,7 +860,9 @@ export default function HomeScreen() {
                           width={cardWidth}
                           height={cardHeight}
                           onPress={() => onCardPress(pass.id)}
-                          active={isFlipped}
+                          revealed={revealedId === pass.id}
+                          canHide={!!pass.canHide}
+                          onToggle={() => toggleReveal(pass)}
                           styles={styles}
                         />
                       </Animated.View>
@@ -806,7 +915,7 @@ export default function HomeScreen() {
                   <Pressable
                     key={pass.id}
                     accessibilityRole="button"
-                    accessibilityLabel={`${pass.label}, ${pass.number}`}
+                    accessibilityLabel={`${pass.label}, ${pass.locked ? "locked" : pass.number}`}
                     accessibilityState={{ selected: isOnTop }}
                     onPress={() => bringToFront(pass.id)}
                     style={({ pressed }) => [
@@ -824,10 +933,10 @@ export default function HomeScreen() {
                     </View>
                     <View style={styles.rowText}>
                       <Text style={styles.rowTitle}>{pass.label}</Text>
-                      <Text style={styles.rowSub}>{pass.number}</Text>
+                      <Text style={styles.rowSub}>{pass.locked ? "Locked" : pass.number}</Text>
                     </View>
                     <MaterialCommunityIcons
-                      name="chevron-right"
+                      name={pass.locked ? "lock-outline" : "chevron-right"}
                       size={20}
                       color={colors.inkSoft}
                       style={{ opacity: 0.55 }}
@@ -1047,6 +1156,19 @@ const makeStyles = (colors: Palette) =>
       width: "100%",
       height: "100%",
       backfaceVisibility: "hidden",
+    },
+
+    // The eye on the front of a card, bottom right
+    frontEye: {
+      position: "absolute",
+      right: 18,
+      bottom: 18,
+      width: 38,
+      height: 38,
+      borderRadius: 19,
+      alignItems: "center",
+      justifyContent: "center",
+      backgroundColor: "rgba(255,255,255,0.18)",
     },
 
     // Back of the card

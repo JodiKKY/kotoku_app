@@ -10,6 +10,7 @@ export type Pass = {
   type: PassType;
   background: string;
   foreground: string;
+  locked?: boolean; // details are hidden until the person unlocks them
 };
 
 /** Standard bank card proportions. */
@@ -34,7 +35,7 @@ export function PassCard({ pass, width, onPress, style }: PassCardProps) {
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${pass.label}, ${pass.number}`}
+      accessibilityLabel={`${pass.label}, ${pass.locked ? "locked" : pass.number}`}
       onPress={onPress}
       style={({ pressed }) => [
         styles.card,
@@ -51,20 +52,27 @@ export function PassCard({ pass, width, onPress, style }: PassCardProps) {
         <View style={styles.iconBox}>
           <MaterialCommunityIcons name={icon} size={20} color={pass.foreground} />
         </View>
-        <Text style={[styles.tag, { color: pass.foreground }]}>{tag}</Text>
+        <View style={styles.tagWrap}>
+          {pass.locked && (
+            <MaterialCommunityIcons
+              name="lock"
+              size={13}
+              color={pass.foreground}
+              style={styles.lockIcon}
+            />
+          )}
+          <Text style={[styles.tag, { color: pass.foreground }]}>{tag}</Text>
+        </View>
       </View>
 
       <View style={[styles.row, styles.bottom]}>
         <View>
           <Text style={[styles.label, { color: pass.foreground }]}>{pass.label}</Text>
-          <Text style={[styles.number, { color: pass.foreground }]}>{pass.number}</Text>
+          {/* A locked card keeps its number off the front too */}
+          <Text style={[styles.number, { color: pass.foreground }]}>
+            {pass.locked ? "Locked" : pass.number}
+          </Text>
         </View>
-        {pass.type === "bank" && (
-          <View style={styles.circles} accessible={false}>
-            <View style={[styles.circle, { backgroundColor: "#E95D42" }]} />
-            <View style={[styles.circle, styles.circleOverlap, { backgroundColor: "#F5C14A" }]} />
-          </View>
-        )}
       </View>
     </Pressable>
   );
@@ -98,6 +106,14 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "rgba(255,255,255,0.18)",
   },
+  tagWrap: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+  },
+  lockIcon: {
+    opacity: 0.8,
+  },
   tag: {
     fontSize: 11,
     fontWeight: "600",
@@ -112,17 +128,5 @@ const styles = StyleSheet.create({
     marginTop: 3,
     fontSize: 13,
     opacity: 0.75,
-  },
-  circles: {
-    flexDirection: "row",
-  },
-  circle: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
-    opacity: 0.92,
-  },
-  circleOverlap: {
-    marginLeft: -10,
   },
 });

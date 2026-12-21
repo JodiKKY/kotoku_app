@@ -15,6 +15,7 @@ export type TemplateField = {
   digitsOnly?: boolean;
   maxLength?: number;
   secret?: boolean; // hide as dots with a show/hide eye
+  sensitive?: boolean; // hidden on the back of the card until the eye is tapped
   multiline?: boolean; // taller box for notes
   encrypted?: boolean; // encrypt on the phone before saving
   kind?: "text" | "country"; // "country" shows the country picker
@@ -127,7 +128,7 @@ export const templates: CardTemplate[] = [
     nameLocked: true,
     namePlaceholder: "Ghana Card",
     fields: [
-      { key: "holder", label: "Name on card", required: true, capitalize: "words" },
+      { key: "holder", label: "Name on card", required: true, capitalize: "words", sensitive: true },
       {
         key: "idNumber",
         label: "Ghana Card number",
@@ -135,10 +136,11 @@ export const templates: CardTemplate[] = [
         required: true,
         capitalize: "characters",
         maxLength: 15,
+        sensitive: true,
         format: formatGhanaCard,
         validate: validateGhanaCard,
       },
-      { key: "expires", label: "Expires", placeholder: "e.g. 2031" },
+      { key: "expires", label: "Expires", placeholder: "e.g. 2031", sensitive: true },
     ],
     summary: (v) => `ID · ••••${tail(v.idNumber)}`,
   },
@@ -159,6 +161,7 @@ export const templates: CardTemplate[] = [
         required: true,
         capitalize: "characters",
         maxLength: 15,
+        sensitive: true,
         format: formatLicence,
         validate: validateLicence,
       },
@@ -178,7 +181,7 @@ export const templates: CardTemplate[] = [
     note: "The card number and expiry are encrypted on your phone before saving. We never store the CVV.",
     fields: [
       { key: "bank", label: "Bank", placeholder: "e.g. GCB Bank", required: true, capitalize: "words" },
-      { key: "holder", label: "Name on card", capitalize: "words" },
+      { key: "holder", label: "Name on card", capitalize: "words", sensitive: true },
       { key: "network", label: "Visa / Mastercard", placeholder: "e.g. Visa", capitalize: "words" },
       {
         key: "cardNumber",
