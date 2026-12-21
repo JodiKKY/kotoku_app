@@ -7,7 +7,6 @@ import {
   AppState,
   Easing,
   LayoutAnimation,
-  Modal,
   PanResponder,
   Pressable,
   ScrollView,
@@ -18,6 +17,8 @@ import {
 } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { KotokuMark } from "@/components/auth-ui";
+import { CardListSheet, type CardListItem } from "@/components/card-list-sheet";
+import { MoreSheet, type MoreItem, type MoreSection } from "@/components/more-sheet";
 import { CARD_RATIO, PassCard, type Pass, type PassType } from "@/components/pass-card";
 import { getTemplate } from "@/constants/card-templates";
 import { layout, type Palette } from "@/constants/kotoku-theme";
@@ -25,7 +26,6 @@ import { useAuth } from "@/lib/auth";
 import { confirmIdentity } from "@/lib/biometrics";
 import { deleteCard, setCardLocked, watchCards } from "@/lib/cards";
 import { useTheme } from "@/lib/theme";
-import { MoreSheet, type MoreItem, type MoreSection } from "@/components/";
 
 type IconName = ComponentProps<typeof MaterialCommunityIcons>["name"];
 type WalletPass = Pass & {
@@ -265,6 +265,8 @@ export default function HomeScreen() {
   // Which kind of card the wallet is showing, and the "More" sheet
   const [filter, setFilter] = useState<Filter>("all");
   const [menuOpen, setMenuOpen] = useState(false);
+  // The card list: "view" shows every card, "delete" lets the person pick one to delete
+  const [listMode, setListMode] = useState<"view" | "delete" | null>(null);
 
   const visible = useMemo(
     () => (filter === "all" ? passes : passes.filter((p) => p.type === filter)),
@@ -521,12 +523,28 @@ export default function HomeScreen() {
     }
   }
 
-  // Delete the front card (after asking first)
-  function confirmDelete() {
-    const target = frontCard;
+  // Bring a card chosen from the list to the front, whatever view the wallet is showing
+  function showCardFromList(id: string) {
+    setListMode(null);
+    if (busy.current) return;
+    if (flippedId) {
+      flip.setValue(0);
+      setFlippedId(null);
+    }
+    const allIds = passes.map((p) => p.id);
+    const base = order.filter((x) => allIds.includes(x) && x !== id);
+    const rest = allIds.filter((x) => !base.includes(x) && x !== id).reverse();
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setFilter("all");
+    setOrder([...rest, ...base, id]);
+  }
+
+  // A card was picked in the delete list: ask first, then delete it
+  function pickCardToDelete(id: string) {
+    const target = passes.find((p) => p.id === id);
+    setListMode(null);
     if (!target || !uid) return;
-    setMenuOpen(false);
-    // Wait for the sheet to close, or the alert may not appear on iOS
+    // Wait for the list to close, or the alert may not appear on iOS
     setTimeout(() => {
       Alert.alert(`Delete “${target.label}”?`, "This removes it from your wallet.", [
         { text: "Cancel", style: "cancel" },
@@ -539,6 +557,7 @@ export default function HomeScreen() {
                 flip.setValue(0);
                 setFlippedId(null);
               }
+              if (revealedId === target.id) setRevealedId(null);
               await deleteCard(uid, target.id);
             } catch (e) {
               console.warn("Could not delete card", e);
@@ -577,98 +596,61 @@ export default function HomeScreen() {
     { icon: "dots-horizontal", label: "More", onPress: () => setMenuOpen(true) },
   ];
 
-  const menuItems: {
-    icon: IconName;
-    label: string;
-    destructive?: boolean;
-    onPress: () => void;
-  }[] = [
-    ...(filter !== "all"
+  // ---- "More" sheet: general options, not tied to any one card ----
+
+  // Open the card list once the More sheet has closed, or the two sheets can clash on iOS
+  function openList(mode: "view" | "delete") {
+    setMenuOpen(false);
+    setTimeout(() => setListMode(mode), 350);
+  }
+
+  const cardCountText = `${passes.length} ${passes.length === 1 ? "card" : "cards"}`;
+
+  const walletItems: MoreItem[] = [
+    {
+      icon: "plus-circle-outline" as IconName,
+      label: "Add a card",
+      hint: "Bank cards, IDs and perks",
+      onPress: () => {
+        setMenuOpen(false);
+        // Let the sheet close first, or the alert / next screen can clash with it
+        setTimeout(addCard, 350);
+      },
+    },
+    ...(passes.length > 0
       ? [
           {
-            icon: "view-grid-outline" as IconName,
+            icon: "view-list-outline" as IconName,
             label: "Show all cards",
-            onPress: () => {
-              setMenuOpen(false);
-              applyFilter("all");
-            },
+            hint: `See all ${cardCountText} in a list`,
+            onPress: () => openList("view"),
           },
         ]
       : []),
-    ...(frontCard
-      ? [
-          {
-            icon: "card-text-outline" as IconName,
-            label: "Flip card to see details",
-            onPress: () => {
-              setMenuOpen(false);
-              showDetails();
-            },
-          },
-        ]
-      : []),
-    // Lock or unlock the front card (not for the guest sample cards)
-    ...(frontCard && !isGuest
-      ? [
-          {
-            icon: (frontCard.locked ? "lock-open-outline" : "lock-outline") as IconName,
-            label: frontCard.locked
-              ? `Unlock “${frontCard.label}”`
-              : `Lock “${frontCard.label}”`,
-            onPress: toggleLock,
-          },
-        ]
-      : []),
-    // Sample cards can't be deleted
-    ...(frontCard && !isGuest
+    // Sample cards (guests) can't be deleted
+    ...(passes.length > 0 && !isGuest
       ? [
           {
             icon: "trash-can-outline" as IconName,
-            label: `Delete “${frontCard.label}”`,
+            label: "Delete card",
+            hint: "Pick the card you want to remove",
             destructive: true,
-            onPress: confirmDelete,
+            onPress: () => openList("delete"),
           },
         ]
       : []),
-    // Guests are offered log in / sign up. People who are logged in get profile / log out.
-    ...(isGuest
-      ? [
-          {
-            icon: "login" as IconName,
-            label: "Log in",
-            onPress: () => {
-              setMenuOpen(false);
-              router.push("/login");
-            },
-          },
-          {
-            icon: "account-plus-outline" as IconName,
-            label: "Create account",
-            onPress: () => {
-              setMenuOpen(false);
-              router.push("/signup");
-            },
-          },
-        ]
-      : [
-          {
-            icon: "account-circle-outline" as IconName,
-            label: "Profile and settings",
-            onPress: () => {
-              setMenuOpen(false);
-              openProfile();
-            },
-          },
-          {
-            icon: "logout" as IconName,
-            label: "Log out",
-            onPress: () => {
-              setMenuOpen(false);
-              signOut();
-            },
-          },
-        ]),
   ];
+
+  const menuSections: MoreSection[] = [{ items: walletItems }];
+
+  // Every card, for the list sheet
+  const listItems: CardListItem[] = passes.map((p) => ({
+    id: p.id,
+    label: p.label,
+    sub: p.locked ? "Locked" : p.number,
+    icon: listIcon[p.type],
+    tint: listTint[p.type],
+  }));
 
   return (
     <SafeAreaView style={styles.safe} edges={["top"]}>
@@ -969,50 +951,20 @@ export default function HomeScreen() {
       </View>
 
       {/* "More" sheet */}
-      <Modal
+      <MoreSheet
         visible={menuOpen}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setMenuOpen(false)}
-      >
-        <Pressable style={styles.backdrop} onPress={() => setMenuOpen(false)}>
-          <Pressable
-            onPress={() => {}} // taps inside the sheet shouldn't close it
-            style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}
-          >
-            <View style={styles.sheetHandle} />
-            {menuItems.map((item) => (
-              <Pressable
-                key={item.label}
-                accessibilityRole="button"
-                onPress={item.onPress}
-                style={({ pressed }) => [styles.sheetRow, pressed && styles.pressed]}
-              >
-                <View style={styles.sheetIcon}>
-                  <MaterialCommunityIcons
-                    name={item.icon}
-                    size={20}
-                    color={item.destructive ? colors.danger : colors.forest}
-                  />
-                </View>
-                <Text
-                  style={[styles.sheetLabel, item.destructive && { color: colors.danger }]}
-                  numberOfLines={1}
-                >
-                  {item.label}
-                </Text>
-              </Pressable>
-            ))}
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => setMenuOpen(false)}
-              style={({ pressed }) => [styles.sheetCancel, pressed && styles.pressed]}
-            >
-              <Text style={styles.sheetCancelText}>Cancel</Text>
-            </Pressable>
-          </Pressable>
-        </Pressable>
-      </Modal>
+        onClose={() => setMenuOpen(false)}
+        title="More"
+        sections={menuSections}
+      />
+
+      {/* All cards, or pick one to delete */}
+      <CardListSheet
+        mode={listMode}
+        items={listItems}
+        onClose={() => setListMode(null)}
+        onSelect={listMode === "delete" ? pickCardToDelete : showCardFromList}
+      />
     </SafeAreaView>
   );
 }
@@ -1333,63 +1285,5 @@ const makeStyles = (colors: Palette) =>
       fontSize: 13,
       fontWeight: "500",
       color: colors.inkSoft,
-    },
-
-    // "More" sheet
-    backdrop: {
-      flex: 1,
-      justifyContent: "flex-end",
-      backgroundColor: "rgba(0,0,0,0.4)",
-    },
-    sheet: {
-      paddingHorizontal: layout.screenPadding,
-      paddingTop: 10,
-      borderTopLeftRadius: 28,
-      borderTopRightRadius: 28,
-      borderCurve: "continuous",
-      backgroundColor: colors.white,
-    },
-    sheetHandle: {
-      alignSelf: "center",
-      width: 40,
-      height: 4,
-      marginBottom: 8,
-      borderRadius: 2,
-      backgroundColor: colors.inkFaint,
-    },
-    sheetRow: {
-      flexDirection: "row",
-      alignItems: "center",
-      gap: 14,
-      paddingVertical: 10,
-    },
-    sheetIcon: {
-      width: 40,
-      height: 40,
-      borderRadius: 14,
-      borderCurve: "continuous",
-      alignItems: "center",
-      justifyContent: "center",
-      backgroundColor: colors.mist,
-    },
-    sheetLabel: {
-      flex: 1,
-      fontSize: 16,
-      fontWeight: "600",
-      letterSpacing: -0.2,
-      color: colors.forest,
-    },
-    sheetCancel: {
-      marginTop: 8,
-      paddingVertical: 15,
-      alignItems: "center",
-      borderRadius: 18,
-      borderCurve: "continuous",
-      backgroundColor: colors.mist,
-    },
-    sheetCancelText: {
-      fontSize: 16,
-      fontWeight: "600",
-      color: colors.forest,
     },
   });

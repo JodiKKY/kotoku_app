@@ -44,9 +44,10 @@ type Props = {
   onClose: () => void;
   sections: MoreSection[];
   header?: MoreHeader;
+  title?: string; // plain heading, used when there is no card header
 };
 
-export function MoreSheet({ visible, onClose, sections, header }: Props) {
+export function MoreSheet({ visible, onClose, sections, header, title }: Props) {
   const { colors } = useTheme();
   const styles = useMemo(() => makeStyles(colors), [colors]);
   const insets = useSafeAreaInsets();
@@ -113,6 +114,8 @@ export function MoreSheet({ visible, onClose, sections, header }: Props) {
                 </View>
               </View>
             )}
+
+            {!header && !!title && <Text style={styles.title}>{title}</Text>}
 
             <ScrollView
               style={styles.scroll}
@@ -212,6 +215,13 @@ const makeStyles = (colors: Palette) =>
     },
     pressed: {
       opacity: 0.7,
+    },
+
+    title: {
+      fontSize: 20,
+      fontWeight: "700",
+      letterSpacing: -0.4,
+      color: colors.forest,
     },
 
     // Top of the sheet: the card this menu is about
